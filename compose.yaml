@@ -1,0 +1,19 @@
+services:
+  staging:
+    build:
+      context: .
+      args:
+        BUILD_COMMIT: local-staging
+    environment:
+      DJANGO_DEBUG: 'true'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    ports: ["127.0.0.1:8083:8000"]
+  training-production:
+    build:
+      context: .
+      args:
+        BUILD_COMMIT: local-production
+    environment:
+      DJANGO_DEBUG: 'true'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    ports: ["127.0.0.1:8084:8000"]

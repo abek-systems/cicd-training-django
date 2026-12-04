@@ -1,0 +1,61 @@
+name: CI and staging
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    name: django checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: pip install -r requirements.txt
+      - run: python manage.py check && python manage.py test -v 2
+        env:
+          DJANGO_DEBUG: 'true'
+      - name: Build release container
+        run: docker build --build-arg BUILD_COMMIT="$GITHUB_SHA" --build-arg BUILD_ID="$GITHUB_RUN_ID" -t "abek-django:$GITHUB_SHA" .
+      - name: Test running container
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:8090:8000 -e DJANGO_SECRET_KEY=ci-ephemeral-test-only -e DJANGO_ALLOWED_HOSTS=127.0.0.1 "abek-django:$GITHUB_SHA"
+          python3 scripts/smoke.py
+        env:
+          DEPLOY_URL: http://127.0.0.1:8090
+          EXPECTED_SHA: ${{ github.sha }}
+      - name: Save immutable release
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p release
+          docker save "abek-django:$GITHUB_SHA" | gzip > release/image.tar.gz
+          python3 - <<'PYCODE'
+          import hashlib,json,os,pathlib
+          archive=pathlib.Path('release/image.tar.gz')
+          manifest={'app':'abek-django','commit':os.environ['GITHUB_SHA'],'build':os.environ['GITHUB_RUN_ID'],'sha256':hashlib.file_digest(archive.open('rb'),'sha256').hexdigest()}
+          pathlib.Path('release/release.json').write_text(json.dumps(manifest,indent=2))
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: release-${{ github.sha }}
+          path: release/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+  staging:
+    if: github.event_name == 'push' && vars.DEPLOYMENTS_ENABLED == 'true'
+    needs: checks
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: staging
+      source_run: ${{ github.run_id }}
+      sha: ${{ github.sha }}
+    secrets: inherit
